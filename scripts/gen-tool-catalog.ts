@@ -59,6 +59,7 @@ import CordisHostRunner from '@deepseek-ai/dsh-cordis-host-runner'
 import * as ToolCordis from '@deepseek-ai/dsh-tool-cordis'
 import * as ToolPresent from '@deepseek-ai/dsh-tool-present'
 import * as ToolDocument from '@deepseek-ai/dsh-tool-document'
+import * as ToolOfficeWps from '@deepseek-ai/dsh-tool-office-wps'
 import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
 import * as ToolFsSearch from '@deepseek-ai/dsh-tool-fs-search'
 import * as ToolStrReplaceEditor from '@deepseek-ai/dsh-tool-str-replace-editor'
@@ -366,6 +367,17 @@ const TOOL_PACKAGES: ToolPackage[] = [
       await ctx.plugin(ToolDocument)
     },
     note: 'Declared to an Agent from the step after it successfully loads an Office skill, and kept while the previous request header declares an Office tool. Admitted calls fail with the Office service\'s unavailable error when LibreOffice Kit is not installed.',
+  },
+  {
+    pkg: '@deepseek-ai/dsh-tool-office-wps',
+    dir: 'tool-office-wps',
+    source: 'packages/document/tool-office-wps/src/index.ts',
+    requires: ['ctx.workingDirectory', 'ctx.tools', 'ctx.fs', 'ctx.subprocess at execution time'],
+    writes: ['tool/call', 'tool/result'],
+    async mount(ctx) {
+      await ctx.plugin(ToolOfficeWps)
+    },
+    note: 'Optional Linux WPS Office RPC reader; pywpsrpc and WPS Office are resolved per call through the configured pythonPath and subprocess helper.',
   },
   {
     pkg: '@deepseek-ai/dsh-tool-present',

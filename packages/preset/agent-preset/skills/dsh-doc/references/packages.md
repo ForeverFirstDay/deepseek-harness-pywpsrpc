@@ -231,6 +231,7 @@ Every package below exports a Cordis plugin that a bundle patch can name in a Lo
 |---|---|---|
 | `@deepseek-ai/dsh-office-kit` | yes | Shared Office rendering, conversion, and recalculation with bounded queues and caching |
 | `@deepseek-ai/dsh-tool-document` | yes | Model-facing Office tools for rendering, converting, and recalculating documents |
+| `@deepseek-ai/dsh-tool-office-wps` | yes | Model-facing Word, Excel, and PowerPoint text reader through WPS Office RPC (pywpsrpc) |
 
 ## experimental
 

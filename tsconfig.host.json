@@ -152,6 +152,7 @@
     { "path": "./packages/client/ui-settings-general/tsconfig.host.json" },
     { "path": "./packages/document/office-kit" },
     { "path": "./packages/document/tool-document" },
+    { "path": "./packages/document/tool-office-wps" },
 
     { "path": "./packages/account/deepseek-account" },
     { "path": "./packages/account/deepseek-auth" },
