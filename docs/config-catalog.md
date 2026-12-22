@@ -5894,6 +5894,8 @@ export interface Config {
   maxSheetRows: number
   /** Maximum worksheet columns extracted from each worksheet. */
   maxSheetColumns: number
+  /** Whether the helper relaunches under xvfb-run instead of using the current display. */
+  useXvfb: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-office-wps -->

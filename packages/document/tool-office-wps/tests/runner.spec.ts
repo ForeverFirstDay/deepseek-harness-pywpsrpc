@@ -27,6 +27,7 @@ function request(overrides: Partial<WpsReadRequest> = {}): WpsReadRequest {
     maxOutputBytes: 1024,
     maxSheetRows: 100,
     maxSheetColumns: 20,
+    useXvfb: true,
     timeoutMs: 5_000,
     signal: new AbortController().signal,
     ...overrides,
@@ -66,6 +67,14 @@ describe('readWithWps', () => {
     const { fake } = await setup()
     fake.respond = (process) => { process.reply({ stdout: success('', true) }) }
     await expect(readWithWps(fake, request())).resolves.toEqual({ content: '', truncated: true })
+  })
+
+  it('passes --no-xvfb only when the caller disables the virtual display', async () => {
+    const { fake } = await setup()
+    await readWithWps(fake, request({ useXvfb: false }))
+    expect(fake.processes[0]?.spec.argv).toContain('--no-xvfb')
+    await readWithWps(fake, request())
+    expect(fake.processes[1]?.spec.argv).not.toContain('--no-xvfb')
   })
 
   it.each([

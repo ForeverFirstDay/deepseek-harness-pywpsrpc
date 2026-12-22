@@ -78,6 +78,7 @@ async function boot(): Promise<{ ctx: Context; fake: FakeSubprocess }> {
     '    maxSheetColumns: 3',
     '    maxInputBytes: 4096',
     '    timeoutMs: 3000',
+    '    useXvfb: false',
     '',
   ].join('\n'))
   const ctx = new Context()
@@ -117,6 +118,6 @@ it('boots the plugin row through the Loader with YAML-configured helper bounds',
   expect(fake.processes[0]?.spec.argv).toEqual([
     '/fake/bin/python3', expect.stringMatching(/tool-office-wps[\\/]src[\\/]pywpsrpc_reader\.py$/),
     '--family', 'word', '--extension', '.docx',
-    '--max-bytes', '2048', '--max-rows', '5', '--max-columns', '3',
+    '--max-bytes', '2048', '--max-rows', '5', '--max-columns', '3', '--no-xvfb',
   ])
 })

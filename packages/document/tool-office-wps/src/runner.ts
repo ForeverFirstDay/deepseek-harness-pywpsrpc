@@ -81,6 +81,8 @@ export interface WpsReadRequest {
   readonly maxSheetRows: number
   /** Maximum worksheet columns extracted from each worksheet. */
   readonly maxSheetColumns: number
+  /** Whether the helper relaunches under xvfb-run instead of using the current display. */
+  readonly useXvfb: boolean
   /** Deadline for Python startup, WPS Office automation, and extraction. */
   readonly timeoutMs: number
   /** Caller cancellation. */
@@ -142,7 +144,7 @@ function feed(stdin: Writable, bytes: Uint8Array): Promise<void> {
 function parseEnvelope(stdout: string): HelperEnvelope | undefined {
   const marker = stdout.lastIndexOf(RESULT_MARKER)
   if (marker < 0) return undefined
-  const json = stdout.slice(marker + RESULT_MARKER.length).trim()
+  const json = stdout.slice(marker + RESULT_MARKER.length).split('\n', 1).join('').trim()
   let value: unknown
   try {
     value = JSON.parse(json)
@@ -201,15 +203,17 @@ export async function readWithWps(subprocess: SubprocessRuntime, request: WpsRea
   let handle: SubprocessHandle | undefined
   let feeding: Promise<void> | undefined
   try {
+    const argv = [
+      executable, HELPER_SCRIPT,
+      '--family', request.family,
+      '--extension', request.extension,
+      '--max-bytes', String(request.maxOutputBytes),
+      '--max-rows', String(request.maxSheetRows),
+      '--max-columns', String(request.maxSheetColumns),
+    ]
+    if (!request.useXvfb) argv.push('--no-xvfb')
     handle = subprocess.spawn({
-      argv: [
-        executable, HELPER_SCRIPT,
-        '--family', request.family,
-        '--extension', request.extension,
-        '--max-bytes', String(request.maxOutputBytes),
-        '--max-rows', String(request.maxSheetRows),
-        '--max-columns', String(request.maxSheetColumns),
-      ],
+      argv,
       cwd: dirname(executable),
       stdio: {
         stdin: 'pipe',

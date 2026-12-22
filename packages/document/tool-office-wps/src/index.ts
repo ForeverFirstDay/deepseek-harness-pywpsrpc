@@ -36,6 +36,8 @@ export interface Config {
   maxSheetRows: number
   /** Maximum worksheet columns extracted from each worksheet. */
   maxSheetColumns: number
+  /** Whether the helper relaunches under xvfb-run instead of using the current display. */
+  useXvfb: boolean
 }
 
 /** Validated helper, input, and output bounds. */
@@ -46,6 +48,7 @@ export const Config: z<Partial<Config>, Config> = z.object({
   maxOutputBytes: z.natural().min(1).max(Number.MAX_SAFE_INTEGER).default(100 * 1024),
   maxSheetRows: z.natural().min(1).max(1_048_576).default(1000),
   maxSheetColumns: z.natural().min(1).max(16_384).default(100),
+  useXvfb: z.boolean().default(true),
 })
 
 /**
@@ -122,6 +125,7 @@ export function apply(ctx: Context, config: Config): void {
           maxOutputBytes: config.maxOutputBytes,
           maxSheetRows: config.maxSheetRows,
           maxSheetColumns: config.maxSheetColumns,
+          useXvfb: config.useXvfb,
           timeoutMs: config.timeoutMs,
           signal,
         })

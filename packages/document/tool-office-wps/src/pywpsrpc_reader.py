@@ -4,19 +4,26 @@
 The helper reads the document bytes from stdin into a private temporary file
 with the supplied extension, opens it read-only through the matching WPS
 component, and prints one ``DSH_WPS_RESULT:`` JSON line on stdout. The input
-document is never modified. Linux WPS Office and pywpsrpc are required.
+document is never modified. Linux WPS Office and pywpsrpc are required; by
+default the helper relaunches itself under ``xvfb-run`` so WPS uses a private
+virtual display.
 """
+
+from __future__ import annotations
 
 import argparse
 import datetime
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
 
 RESULT_MARKER = "DSH_WPS_RESULT:"
+UNDER_XVFB_ENV = "DSH_WPS_UNDER_XVFB"
+MISSING = object()
 
 
 class ReadFailure(Exception):
@@ -84,14 +91,280 @@ def format_hr(hr):
     return "0x{:08x}".format(int(hr) & 0xFFFFFFFF)
 
 
-def normalize_word_text(raw):
-    """Normalize one WPS Writer paragraph's text and cell markers."""
-    if raw is None:
+def _unwrap(result, what, failure_code="failed"):
+    """Unwrap a pywpsrpc ``(hr, value)`` tuple or HRESULT int and reject failures."""
+    if isinstance(result, tuple) and result and isinstance(result[0], int) and not isinstance(result[0], bool):
+        hr = result[0]
+        if hr != 0:
+            raise ReadFailure(failure_code, "{} failed (HRESULT={})".format(what, format_hr(hr)))
+        if len(result) == 2:
+            return result[1]
+        return result[1:]
+    if isinstance(result, int) and not isinstance(result, bool):
+        if result != 0:
+            raise ReadFailure(failure_code, "{} failed (HRESULT={})".format(what, format_hr(result)))
+        return None
+    return result
+
+
+def _call(obj, method, *args, failure_code="failed", **kwargs):
+    """Call one pywpsrpc method and unwrap its HRESULT result."""
+    fn = getattr(obj, method, None)
+    if not callable(fn):
+        raise ReadFailure(failure_code, "WPS API does not support {}".format(method))
+    try:
+        result = fn(*args, **kwargs)
+    except ReadFailure:
+        raise
+    except Exception as exc:
+        raise ReadFailure(failure_code, "{} failed: {}: {}".format(method, type(exc).__name__, exc))
+    return _unwrap(result, method, failure_code)
+
+
+def _safe_call(obj, method, *args, **kwargs):
+    """Call a cleanup or optional pywpsrpc method, returning None on failure."""
+    try:
+        return _call(obj, method, *args, **kwargs)
+    except Exception:
+        return None
+
+
+def _member(obj, name, default=MISSING):
+    """Read a pywpsrpc property through its ``get_<Name>`` method or property accessor."""
+    error = None
+    getter = getattr(obj, "get_" + name, None)
+    if callable(getter):
+        try:
+            value = _unwrap(getter(), "get_" + name)
+            return default if value is None and default is not MISSING else value
+        except Exception as exc:
+            error = exc
+    try:
+        value = getattr(obj, name)
+        return default if value is None and default is not MISSING else value
+    except Exception:
+        if default is not MISSING:
+            return default
+        if isinstance(error, ReadFailure):
+            raise error
+        if error is not None:
+            raise ReadFailure("failed", "get_{} failed: {}: {}".format(name, type(error).__name__, error))
+        raise ReadFailure("failed", "WPS API property {} is unavailable".format(name))
+
+
+def _normalize_bool(value):
+    """Interpret MsoTriState values and ordinary booleans as a boolean."""
+    return bool(value)
+
+
+def relaunch_under_xvfb(argv=None):
+    """Re-exec this helper under xvfb-run when no marker is present."""
+    if os.environ.get(UNDER_XVFB_ENV) == "1":
+        return
+    script_args = sys.argv[1:] if argv is None else list(argv)
+    env = os.environ.copy()
+    env[UNDER_XVFB_ENV] = "1"
+    cmd = [
+        "xvfb-run",
+        "-a",
+        "-s",
+        "-screen 0 1280x800x24 -nolisten tcp",
+        sys.executable,
+        os.path.abspath(__file__),
+    ] + script_args
+    try:
+        os.execvpe(cmd[0], cmd, env)
+    except FileNotFoundError:
+        raise ReadFailure(
+            "wps-unavailable",
+            "xvfb-run was not found; install xvfb or set useXvfb to false when a display is available",
+        )
+    except OSError as exc:
+        raise ReadFailure("wps-unavailable", "could not start under xvfb-run: {}".format(exc))
+
+
+def read_word(source, budget):
+    """Extract Word paragraphs, tables, headers, and footers through WPS Writer."""
+    from pywpsrpc.rpcwpsapi import createWpsRpcInstance, wpsapi
+
+    rpc = _unwrap(createWpsRpcInstance(), "createWpsRpcInstance", "wps-unavailable")
+    app = None
+    doc = None
+    try:
+        app = _unwrap(rpc.getWpsApplication(), "getWpsApplication", "wps-unavailable")
+        try:
+            app.Visible = False
+        except Exception:
+            pass
+        docs = _member(app, "Documents")
+        doc = _call(docs, "Open", source, ReadOnly=True, failure_code="invalid-document")
+        tables = _read_word_tables(doc)
+        paragraphs = _read_word_paragraphs(doc)
+        headers, footers = _read_word_headers_footers(doc)
+        _render_word({"paragraphs": paragraphs, "tables": tables, "headers": headers, "footers": footers}, budget)
+    finally:
+        if doc is not None:
+            try:
+                doc.Close(wpsapi.wdDoNotSaveChanges)
+            except Exception:
+                pass
+        if app is not None:
+            _safe_call(app, "Quit")
+
+
+_FIELD_INSTR_RE = re.compile(r"\x13[^\x14\x15]*\x14")
+_WORD_TRANSLATE = str.maketrans(
+    {
+        "\r": "\n",
+        "\x0b": "\n",
+        "\x0c": "\n",
+        "\x07": "",
+        "\x13": "",
+        "\x14": "",
+        "\x15": "",
+        "\x02": "",
+        "\x00": "",
+        "\x1e": "-",
+        "\x1f": "",
+    }
+)
+
+
+def clean_word_text(raw):
+    """Normalize Word control characters, field instructions, and image anchors."""
+    if not raw:
         return ""
-    text = str(raw)
-    text = text.replace("\r\x07", "\t").replace("\x07", "")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return text.rstrip("\t\n")
+    text = _FIELD_INSTR_RE.sub("", str(raw))
+    text = text.replace("\x01", "[image]")
+    text = text.translate(_WORD_TRANSLATE)
+    lines = [line.rstrip() for line in text.split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _read_word_paragraphs(doc):
+    """Read non-empty main-story paragraphs with their document start offsets."""
+    paragraphs = _member(doc, "Paragraphs")
+    count = int(_member(paragraphs, "Count"))
+    result = []
+    for index in range(1, count + 1):
+        para = paragraphs[index]
+        rng = _member(para, "Range")
+        start = int(_member(rng, "Start"))
+        text = clean_word_text(_member(rng, "Text"))
+        if not text.strip():
+            continue
+        result.append({"start": start, "text": text})
+    return result
+
+
+def _read_word_tables(doc):
+    """Read top-level Word tables as row-major cell text grids."""
+    tables = _member(doc, "Tables")
+    count = int(_member(tables, "Count"))
+    result = []
+    for index in range(1, count + 1):
+        table = tables[index]
+        rng = _member(table, "Range")
+        start = int(_member(rng, "Start"))
+        end = int(_member(rng, "End"))
+        cells = _member(rng, "Cells")
+        cell_count = int(_member(cells, "Count"))
+        entries = {}
+        max_row = 0
+        max_col = 0
+        for cell_index in range(1, cell_count + 1):
+            cell = cells[cell_index]
+            row = int(_member(cell, "RowIndex"))
+            col = int(_member(cell, "ColumnIndex"))
+            cell_text = clean_word_text(_member(_member(cell, "Range"), "Text"))
+            entries[(row, col)] = cell_text
+            max_row = max(max_row, row)
+            max_col = max(max_col, col)
+        grid = [
+            [entries.get((row, col), "") for col in range(1, max_col + 1)]
+            for row in range(1, max_row + 1)
+        ]
+        result.append({"index": index, "start": start, "end": end, "rows": grid})
+    return result
+
+
+_HF_KINDS = (
+    ("Headers", "headers"),
+    ("Footers", "footers"),
+)
+_HF_TYPE_NAMES = {1: "primary", 2: "first_page", 3: "even_pages"}
+_HF_TYPE_LABELS = {"primary": "default", "first_page": "first page", "even_pages": "even pages"}
+
+
+def _read_word_headers_footers(doc):
+    """Read section headers and footers, skipping linked repeated entries."""
+    sections = _member(doc, "Sections")
+    count = int(_member(sections, "Count"))
+    buckets = {"headers": [], "footers": []}
+    for section_index in range(1, count + 1):
+        section = sections[section_index]
+        for member_name, bucket_name in _HF_KINDS:
+            collection = _member(section, member_name, None)
+            if collection is None:
+                continue
+            for kind_index in (1, 2, 3):
+                try:
+                    item = collection[kind_index]
+                    if not _normalize_bool(_member(item, "Exists", False)):
+                        continue
+                    if section_index > 1 and _normalize_bool(_member(item, "LinkToPrevious", False)):
+                        continue
+                    text = clean_word_text(_member(_member(item, "Range"), "Text"))
+                except Exception:
+                    continue
+                if not text.strip():
+                    continue
+                kind = _HF_TYPE_NAMES.get(kind_index, str(kind_index))
+                buckets[bucket_name].append({"section": section_index, "type": kind, "text": text})
+    return buckets["headers"], buckets["footers"]
+
+
+def _table_cell_text(value):
+    """Collapse a table cell to one TSV-safe field."""
+    return str(value).replace("\t", " ").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _render_word(data, budget):
+    """Render paragraphs, tables, and headers/footers in document order into the budget."""
+    tables = data["tables"]
+    table_ranges = [(table["start"], table["end"]) for table in tables]
+    items = [(paragraph["start"], 0, paragraph) for paragraph in data["paragraphs"]]
+    items += [(table["start"], 1, table) for table in tables]
+    items.sort(key=lambda item: (item[0], item[1]))
+    blocks = []
+    for _, kind, item in items:
+        if kind == 0:
+            if any(start <= item["start"] < end for start, end in table_ranges):
+                continue
+            blocks.append(item["text"])
+            continue
+        rows = ["\t".join(_table_cell_text(cell) for cell in row) for row in item["rows"]]
+        blocks.append("\n".join(rows))
+    for title, entries in (("Headers", data["headers"]), ("Footers", data["footers"])):
+        if not entries:
+            continue
+        lines = ["--- {} ---".format(title)]
+        for entry in entries:
+            label = _HF_TYPE_LABELS.get(entry["type"], entry["type"])
+            lines.append("[Section {} / {}]\n{}".format(entry["section"], label, entry["text"]))
+        blocks.append("\n".join(lines))
+    first = True
+    for block in blocks:
+        if budget.exhausted:
+            break
+        if block == "":
+            continue
+        budget.append(block, "" if first else "\n\n")
+        first = False
 
 
 def column_letters(index):
@@ -146,85 +419,34 @@ def normalize_values(value, rows, cols):
     return result
 
 
-def read_word(path, budget):
-    """Extract paragraph text from a Writer-compatible document."""
-    from pywpsrpc.common import S_OK
-    from pywpsrpc.rpcwpsapi import createWpsRpcInstance, wpsapi
-
-    hr, rpc = createWpsRpcInstance()
-    if hr != S_OK:
-        raise ReadFailure("wps-unavailable", "WPS Writer RPC instance could not start ({})".format(format_hr(hr)))
-    app = None
-    doc = None
-    try:
-        hr, app = rpc.getWpsApplication()
-        if hr != S_OK:
-            raise ReadFailure("wps-unavailable", "WPS Writer application could not start ({})".format(format_hr(hr)))
-        try:
-            app.Visible = False
-        except Exception as _ignored:
-            pass
-        hr, doc = app.Documents.Open(path, ReadOnly=True)
-        if hr != S_OK:
-            raise ReadFailure("invalid-document", "WPS Writer could not open the document ({})".format(format_hr(hr)))
-        paragraphs = doc.Paragraphs
-        count = int(paragraphs.Count)
-        first = True
-        for index in range(1, count + 1):
-            if budget.exhausted:
-                break
-            text = normalize_word_text(paragraphs[index].Range.Text)
-            if text == "":
-                continue
-            budget.append(text, "" if first else "\n")
-            first = False
-    finally:
-        if doc is not None:
-            try:
-                doc.Close(wpsapi.wdDoNotSaveChanges)
-            except Exception as _ignored:
-                pass
-        if app is not None:
-            try:
-                app.Quit()
-            except Exception as _ignored:
-                pass
-
-
-def read_spreadsheet(path, budget, max_rows, max_cols):
+def read_spreadsheet(source, budget, max_rows, max_cols):
     """Extract worksheet names and tab-separated used ranges."""
-    from pywpsrpc.common import S_OK
     from pywpsrpc.rpcetapi import createEtRpcInstance
 
-    hr, rpc = createEtRpcInstance()
-    if hr != S_OK:
-        raise ReadFailure("wps-unavailable", "WPS Spreadsheets RPC instance could not start ({})".format(format_hr(hr)))
+    rpc = _unwrap(createEtRpcInstance(), "createEtRpcInstance", "wps-unavailable")
     app = None
     workbook = None
     try:
-        hr, app = rpc.getEtApplication()
-        if hr != S_OK:
-            raise ReadFailure("wps-unavailable", "WPS Spreadsheets application could not start ({})".format(format_hr(hr)))
+        app = _unwrap(rpc.getEtApplication(), "getEtApplication", "wps-unavailable")
         try:
             app.Visible = False
-        except Exception as _ignored:
+        except Exception:
             pass
-        hr, workbook = app.Workbooks.Open(path, ReadOnly=True)
-        if hr != S_OK:
-            raise ReadFailure("invalid-document", "WPS Spreadsheets could not open the workbook ({})".format(format_hr(hr)))
-        worksheets = workbook.Worksheets
-        count = int(worksheets.Count)
+        workbooks = _member(app, "Workbooks")
+        workbook = _call(workbooks, "Open", source, ReadOnly=True, failure_code="invalid-document")
+        worksheets = _member(workbook, "Worksheets")
+        count = int(_member(worksheets, "Count"))
         first_sheet = True
         for index in range(1, count + 1):
             if budget.exhausted:
                 break
             sheet = worksheets[index]
-            name = str(sheet.Name)
-            used = sheet.UsedRange
-            start_row = int(used.Row)
-            start_col = int(used.Column)
-            total_rows = int(used.Rows.Count)
-            total_cols = int(used.Columns.Count)
+            name = str(_member(sheet, "Name", ""))
+            used = _member(sheet, "UsedRange")
+            start_row = int(_member(used, "Row"))
+            start_col = int(_member(used, "Column"))
+            total_rows = int(_member(_member(used, "Rows"), "Count"))
+            total_cols = int(_member(_member(used, "Columns"), "Count"))
             rows = min(total_rows, max_rows)
             cols = min(total_cols, max_cols)
             if rows < total_rows or cols < total_cols:
@@ -238,8 +460,10 @@ def read_spreadsheet(path, budget, max_rows, max_cols):
                 end_col = start_col + cols - 1
                 address = "{}{}:{}{}".format(
                     column_letters(start_col), start_row, column_letters(end_col), end_row)
-                values = normalize_values(sheet.Range(address).Value, rows, cols)
-                for row in values:
+                cell_range = _call(sheet, "Range", address)
+                values = _member(cell_range, "Value")
+                matrix = normalize_values(values, rows, cols)
+                for row in matrix:
                     if budget.exhausted:
                         break
                     lines.append("\t".join(row))
@@ -247,15 +471,9 @@ def read_spreadsheet(path, budget, max_rows, max_cols):
             first_sheet = False
     finally:
         if workbook is not None:
-            try:
-                workbook.Close()
-            except Exception as _ignored:
-                pass
+            _safe_call(workbook, "Close")
         if app is not None:
-            try:
-                app.Quit()
-            except Exception as _ignored:
-                pass
+            _safe_call(app, "Quit")
 
 
 def normalize_presentation_text(raw):
@@ -267,50 +485,47 @@ def normalize_presentation_text(raw):
     return text.rstrip("\n")
 
 
-def read_presentation(path, budget):
+def read_presentation(source, budget):
     """Extract text from shapes with text frames on each slide."""
-    from pywpsrpc.common import S_OK
     from pywpsrpc.rpcwppapi import createWppRpcInstance, wppapi
 
-    hr, rpc = createWppRpcInstance()
-    if hr != S_OK:
-        raise ReadFailure("wps-unavailable", "WPS Presentation RPC instance could not start ({})".format(format_hr(hr)))
+    rpc = _unwrap(createWppRpcInstance(), "createWppRpcInstance", "wps-unavailable")
     app = None
     presentation = None
     try:
-        hr, app = rpc.getWppApplication()
-        if hr != S_OK:
-            raise ReadFailure("wps-unavailable", "WPS Presentation application could not start ({})".format(format_hr(hr)))
-        hr, presentation = app.Presentations.Open(
-            path, ReadOnly=True, WithWindow=wppapi.MsoTriState.msoFalse)
-        if hr != S_OK:
-            raise ReadFailure("invalid-document", "WPS Presentation could not open the presentation ({})".format(format_hr(hr)))
-        slides = presentation.Slides
-        count = int(slides.Count)
+        app = _unwrap(rpc.getWppApplication(), "getWppApplication", "wps-unavailable")
+        presentations = _member(app, "Presentations")
+        presentation = _call(
+            presentations,
+            "Open",
+            source,
+            ReadOnly=True,
+            WithWindow=wppapi.MsoTriState.msoFalse,
+            failure_code="invalid-document",
+        )
+        slides = _member(presentation, "Slides")
+        count = int(_member(slides, "Count"))
         first_slide = True
         for index in range(1, count + 1):
             if budget.exhausted:
                 break
             slide = slides[index]
-            shapes = slide.Shapes
-            shape_count = int(shapes.Count)
+            shapes = _member(slide, "Shapes")
+            shape_count = int(_member(shapes, "Count"))
             texts = []
             for shape_index in range(1, shape_count + 1):
                 shape = shapes[shape_index]
-                try:
-                    has_text_frame = bool(shape.HasTextFrame)
-                except Exception as _ignored:
-                    has_text_frame = False
-                if not has_text_frame:
+                if not _normalize_bool(_member(shape, "HasTextFrame", False)):
                     continue
-                frame = shape.TextFrame
-                try:
-                    has_text = bool(frame.HasText)
-                except Exception as _ignored:
-                    has_text = True
-                if not has_text:
+                frame = _member(shape, "TextFrame", None)
+                if frame is None:
                     continue
-                text = normalize_presentation_text(frame.TextRange.Text)
+                if not _normalize_bool(_member(frame, "HasText", True)):
+                    continue
+                text_range = _member(frame, "TextRange", None)
+                if text_range is None:
+                    continue
+                text = normalize_presentation_text(_member(text_range, "Text", ""))
                 if text != "":
                     texts.append(text)
             body = "\n".join(texts) if texts else "(no text)"
@@ -318,15 +533,9 @@ def read_presentation(path, budget):
             first_slide = False
     finally:
         if presentation is not None:
-            try:
-                presentation.Close()
-            except Exception as _ignored:
-                pass
+            _safe_call(presentation, "Close")
         if app is not None:
-            try:
-                app.Quit()
-            except Exception as _ignored:
-                pass
+            _safe_call(app, "Quit")
 
 
 def positive_int(value):
@@ -337,41 +546,47 @@ def positive_int(value):
     return parsed
 
 
-def run(args):
+def _stage_stdin(args):
+    """Read stdin into a private temporary source file with the supplied extension."""
+    data = sys.stdin.buffer.read()
+    if len(data) == 0:
+        raise ReadFailure("invalid-document", "the document is empty")
+    work_dir = tempfile.mkdtemp(prefix="dsh-wps-office-")
+    try:
+        extension = args.extension if args.extension.startswith(".") else "." + args.extension
+        source = os.path.join(work_dir, "document" + extension)
+        with open(source, "wb") as handle:
+            handle.write(data)
+    except Exception:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
+    return source, work_dir
+
+
+def run(args, source):
     """Validate the helper dependencies, extract the document, and emit the result envelope."""
     try:
         from pywpsrpc.common import QtApp
         from pywpsrpc.rpcetapi import createEtRpcInstance  # noqa: F401
-        from pywpsrpc.rpcwppapi import createWppRpcInstance  # noqa: F401
-        from pywpsrpc.rpcwpsapi import createWpsRpcInstance  # noqa: F401
+        from pywpsrpc.rpcwppapi import createWppRpcInstance, wppapi  # noqa: F401
+        from pywpsrpc.rpcwpsapi import createWpsRpcInstance, wpsapi  # noqa: F401
     except Exception as exc:
         raise ReadFailure("dependency-missing", "{}: {}".format(type(exc).__name__, exc))
 
-    data = sys.stdin.buffer.read()
-    if len(data) == 0:
-        raise ReadFailure("invalid-document", "the document is empty")
-    temp_dir = tempfile.mkdtemp(prefix="dsh-wps-office-")
     try:
-        extension = args.extension if args.extension.startswith(".") else "." + args.extension
-        source = os.path.join(temp_dir, "document" + extension)
-        with open(source, "wb") as handle:
-            handle.write(data)
-        try:
-            qt_app = QtApp([sys.argv[0]])
-        except Exception as exc:
-            raise ReadFailure("wps-unavailable", "WPS Office desktop session could not initialize: {}: {}".format(type(exc).__name__, exc))
-        if qt_app is None:
-            raise ReadFailure("wps-unavailable", "WPS Office desktop session could not initialize")
-        budget = Budget(args.max_bytes)
-        if args.family == "word":
-            read_word(source, budget)
-        elif args.family == "spreadsheet":
-            read_spreadsheet(source, budget, args.max_rows, args.max_columns)
-        else:
-            read_presentation(source, budget)
-        emit({"ok": True, "content": budget.text(), "truncated": budget.truncated})
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        qt_app = QtApp([sys.argv[0]])
+    except Exception as exc:
+        raise ReadFailure("wps-unavailable", "WPS Office desktop session could not initialize: {}: {}".format(type(exc).__name__, exc))
+    if qt_app is None:
+        raise ReadFailure("wps-unavailable", "WPS Office desktop session could not initialize")
+    budget = Budget(args.max_bytes)
+    if args.family == "word":
+        read_word(source, budget)
+    elif args.family == "spreadsheet":
+        read_spreadsheet(source, budget, args.max_rows, args.max_columns)
+    else:
+        read_presentation(source, budget)
+    emit({"ok": True, "content": budget.text(), "truncated": budget.truncated})
 
 
 def main(argv=None):
@@ -382,9 +597,28 @@ def main(argv=None):
     parser.add_argument("--max-bytes", type=positive_int, required=True)
     parser.add_argument("--max-rows", type=positive_int, required=True)
     parser.add_argument("--max-columns", type=positive_int, required=True)
+    parser.add_argument(
+        "--no-xvfb",
+        action="store_true",
+        help="Run on the current DISPLAY instead of relaunching under xvfb-run",
+    )
+    parser.add_argument("--source-path", help=argparse.SUPPRESS)
+    parser.add_argument("--work-dir", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    work_dir = args.work_dir
     try:
-        run(args)
+        if not args.no_xvfb and os.environ.get(UNDER_XVFB_ENV) != "1":
+            source, work_dir = _stage_stdin(args)
+            script_args = (sys.argv[1:] if argv is None else list(argv)) + [
+                "--source-path", source,
+                "--work-dir", work_dir,
+            ]
+            relaunch_under_xvfb(script_args)
+        if args.source_path:
+            source = args.source_path
+        else:
+            source, work_dir = _stage_stdin(args)
+        run(args, source)
         return 0
     except ReadFailure as failure:
         fail(failure.code, failure.message)
@@ -392,6 +626,9 @@ def main(argv=None):
     except Exception as exc:
         fail("failed", "{}: {}".format(type(exc).__name__, exc))
         return 1
+    finally:
+        if work_dir and os.path.isdir(work_dir):
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
