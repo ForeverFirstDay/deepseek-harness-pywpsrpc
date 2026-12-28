@@ -1,0 +1,49 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/document/tool-office-wps/README.md
+/:
+  en: ab6fa70944dac76d
+  zh: 7903527e402dbd85
+/deepseek-ai-dsh-tool-office-wps:
+  en: f4538438a4169e58
+  zh: a33a1593896818e2
+/deepseek-ai-dsh-tool-office-wps/summary:
+  en: f4ba9aab0e1b6b32
+  zh: 8a354e7770e25a29
+/deepseek-ai-dsh-tool-office-wps/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 09388d293f9be9cb
+/deepseek-ai-dsh-tool-office-wps/use-this-package:
+  en: 17f8ffecb8dc0e3a
+  zh: 1890959ff97c29b0
+/deepseek-ai-dsh-tool-office-wps/understand-the-implementation:
+  en: 6e4743a000fea273
+  zh: 1d02bb083adff432
+/deepseek-ai-dsh-tool-office-wps/understand-the-implementation/source-map:
+  en: bdda85196af47ef7
+  zh: 7f3068dea54031b9
+/deepseek-ai-dsh-tool-office-wps/further-exploration:
+  en: c564637102561c44
+  zh: 56fc6cbc3e89fbca
+/deepseek-ai-dsh-tool-office-wps/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-tool-office-wps/model-experience/office-read:
+  en: e64779d659377754
+  zh: e64779d659377754
+/deepseek-ai-dsh-tool-office-wps/model-experience/office-read/what-the-model-sees:
+  en: 4c79d3696764c8c3
+  zh: c5969887bf8104d7
+/deepseek-ai-dsh-tool-office-wps/model-experience/office-read/token-effect:
+  en: aded133e3cd9d499
+  zh: f53e610e2b0310e0
+/deepseek-ai-dsh-tool-office-wps/model-experience/office-read/kv-cache-effect:
+  en: d64bc62f2a746af6
+  zh: 89fa4755ce56c292
+/deepseek-ai-dsh-tool-office-wps/known-limitations-and-deferred-work:
+  en: a05b911ab7d1f4ea
+  zh: 0b94eb694dbe4b0a
+/deepseek-ai-dsh-tool-office-wps/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 8ec3e73528ddb1a6

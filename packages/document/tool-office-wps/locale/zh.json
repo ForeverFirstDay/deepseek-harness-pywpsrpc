@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "WPS Office 文档读取",
+    "description": "通过 WPS Office 读取 Word、Excel 和 PowerPoint 文档内容。"
+  }
+}

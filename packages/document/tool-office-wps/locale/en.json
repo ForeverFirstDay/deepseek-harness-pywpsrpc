@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "WPS Office reader",
+    "description": "Reads Word, Excel, and PowerPoint document text through WPS Office."
+  }
+}

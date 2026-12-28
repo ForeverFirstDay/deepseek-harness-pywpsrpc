@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Чтение документов WPS Office",
+    "description": "Извлекает текст из документов Word, Excel и PowerPoint через WPS Office."
+  }
+}

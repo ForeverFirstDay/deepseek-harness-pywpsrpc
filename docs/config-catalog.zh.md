@@ -6070,6 +6070,35 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-lsp -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-tool-office-wps -->
+<a id="deepseek-aidsh-tool-office-wps"></a>
+
+## `@deepseek-ai/dsh-tool-office-wps`
+
+- `inject`: `tools` · `fs` · `workingDirectory`
+- `source`: [`packages/document/tool-office-wps/src/index.ts`](../packages/document/tool-office-wps/src/index.ts)
+
+```ts config-catalog
+/** WPS Office helper, input, and output bounds. */
+export interface Config {
+  /** Python executable name or absolute path that can import pywpsrpc. */
+  pythonPath: string
+  /** Deadline in milliseconds for one extraction, including Python startup and WPS Office automation. */
+  timeoutMs: number
+  /** Maximum source document size in bytes read through the filesystem service. */
+  maxInputBytes: number
+  /** Maximum UTF-8 bytes in the complete rendered tool result. */
+  maxOutputBytes: number
+  /** Maximum worksheet rows extracted from each worksheet. */
+  maxSheetRows: number
+  /** Maximum worksheet columns extracted from each worksheet. */
+  maxSheetColumns: number
+  /** Whether the helper relaunches under xvfb-run instead of using the current display. */
+  useXvfb: boolean
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-office-wps -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-tool-present -->
 <a id="deepseek-aidsh-tool-present"></a>
 
